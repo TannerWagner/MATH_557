@@ -1,0 +1,527 @@
+\documentclass[12pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath, amssymb, bm}
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{float}
+\usepackage{fancyhdr}
+\usepackage{hyperref}
+\usepackage{enumitem}
+
+\geometry{margin=1in}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{MATH 557 - Finite Element Method Final Project Report}
+\rhead{Tanner Wagner}
+\cfoot{\thepage}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+
+\title{\textbf{A Simplified 2D Hybridizable Discontinuous Galerkin Method for Poisson's Equation}}
+\author{Tanner Wagner}
+\date{Spring 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+\noindent This project studies a simplified implementation of a hybridizable discontinuous Galerkin (HDG) method for Poisson's equation on the unit square. The goal was to implement the central HDG structure described in the tutorial paper by Sevilla and Huerta: local element solves, a global trace system on the mesh skeleton, and local recovery of the scalar solution and flux. A manufactured solution was used to compute numerical errors and convergence rates. The implementation used piecewise linear polynomial spaces for the scalar solution, flux, and trace variable. Numerical results showed approximately second-order convergence for both the scalar variable and the flux.
+\end{abstract}
+
+\section{Introduction}
+
+Discontinuous Galerkin methods allow approximate solutions to be represented independently on each element of a mesh. This gives considerable flexibility, especially for problems involving complicated geometries, local conservation, or discontinuous coefficients. However, standard discontinuous Galerkin methods can lead to large globally coupled systems because the element-wise degrees of freedom remain coupled through numerical flux terms.
+
+Hybridizable discontinuous Galerkin methods modify this structure by introducing an additional unknown on the mesh skeleton. In two spatial dimensions, the mesh skeleton is the collection of all element edges. This new unknown, usually denoted by \(\widehat{u}_h\), is called the numerical trace. The main idea is that the local element variables can be eliminated in terms of this trace variable. Therefore, the globally coupled system is written only in terms of unknowns on the mesh skeleton. Once the trace variable is known, the scalar solution and flux are recovered locally on each element.
+
+The goal of this project was to implement a simplified two-dimensional HDG method for Poisson's equation. The implementation was based on the local/global HDG structure described in the tutorial by Sevilla and Huerta \cite{sevilla_huerta}. The broader HDG motivation and algorithmic structure were also informed by the overview by Nguyen, Peraire, and Cockburn \cite{nguyen_peraire_cockburn}.
+
+\newpage
+The project focused on the following model problem:
+\[
+-\Delta u = f \quad \text{in } \Omega=(0,1)^2,
+\]
+
+with homogeneous Dirichlet boundary condition
+
+\[
+u=0 \quad \text{on } \partial \Omega.
+\]
+
+A manufactured solution was used so that exact errors could be computed. The implementation was written directly in Python using NumPy rather than a high-level finite element package. This choice made the mesh skeleton, trace degrees of freedom, local elimination, global trace solve, and local recovery steps explicit.
+
+\section{Model Problem}
+
+The model problem is Poisson's equation on the unit square:
+
+\[
+-\Delta u = f \quad \text{in } \Omega=(0,1)^2,
+\]
+
+\[
+u=0 \quad \text{on } \partial \Omega.
+\]
+
+To test the method, I used the manufactured solution
+
+\[
+u(x,y)=\sin(\pi x)\sin(\pi y).
+\]
+
+This function satisfies the homogeneous boundary condition because it vanishes whenever \(x=0\), \(x=1\), \(y=0\), or \(y=1\). To determine the corresponding source term, compute
+
+\[
+u_x = \pi \cos(\pi x)\sin(\pi y),
+\]
+
+so
+
+\[
+u_{xx} = -\pi^2\sin(\pi x)\sin(\pi y).
+\]
+
+Similarly,
+
+\[
+u_y = \pi \sin(\pi x)\cos(\pi y),
+\]
+
+so
+
+\[
+u_{yy} = -\pi^2\sin(\pi x)\sin(\pi y).
+\]
+
+Therefore,
+
+\[
+\Delta u
+=
+u_{xx}+u_{yy}
+=
+-2\pi^2\sin(\pi x)\sin(\pi y).
+\]
+
+Since the PDE is \(-\Delta u=f\), the source term is
+
+\[
+f(x,y)=2\pi^2\sin(\pi x)\sin(\pi y).
+\]
+
+\section{HDG Formulation}
+
+HDG is naturally written as a first-order system by introducing the flux variable
+
+\[
+\bm{q}=-\nabla u.
+\]
+
+Then Poisson's equation becomes
+
+\[
+\bm{q}+\nabla u=0,
+\]
+
+\[
+\nabla\cdot \bm{q}=f.
+\]
+
+The method approximates both the scalar solution \(u\) and the flux \(\bm q\). This is one advantage of HDG and mixed methods more generally: they approximate not only the primary solution variable, but also derivative or flux quantities.
+
+\subsection{Mesh and Approximation Spaces}
+
+Let \(\mathcal{T}_h\) be a triangular mesh of \(\Omega=(0,1)^2\), and let \(\mathcal{E}_h\) denote the set of all mesh edges. In the implementation, the unit square was divided into an \(N\times N\) grid of smaller squares, and each square was split into two triangular elements. Thus, the total number of triangular elements is
+
+\[
+2N^2.
+\]
+
+For example, when \(N=4\), the mesh contains
+
+\[
+2(4)^2=32
+\]
+
+triangular elements. The mesh size is
+
+\[
+h=\frac{1}{N}.
+\]
+
+The scalar approximation space was chosen as
+
+\[
+V_h
+=
+\{v\in L^2(\Omega): v|_K\in \mathbb{P}_1(K)
+\text{ for all } K\in\mathcal{T}_h\}.
+\]
+
+Thus, \(u_h\) is represented by a linear polynomial on each triangle, but it is not required to be continuous across element edges.
+
+The flux approximation space was chosen as
+
+\[
+\bm{W}_h
+=
+\{\bm{w}\in [L^2(\Omega)]^2:
+\bm{w}|_K\in [\mathbb{P}_1(K)]^2
+\text{ for all } K\in\mathcal{T}_h\}.
+\]
+
+The notation \([\mathbb{P}_1(K)]^2\) means that the flux is a two-component vector field, and each component is a polynomial in \(\mathbb{P}_1(K)\). In other words,
+
+\[
+\bm q_h
+=
+\begin{bmatrix}
+q_{x,h}\\
+q_{y,h}
+\end{bmatrix},
+\]
+
+where
+
+\[
+q_{x,h}|_K\in \mathbb{P}_1(K),
+\qquad
+q_{y,h}|_K\in \mathbb{P}_1(K).
+\]
+
+The trace space was chosen as
+
+\[
+M_h
+=
+\{\mu\in L^2(\mathcal{E}_h):
+\mu|_F\in \mathbb{P}_1(F)
+\text{ for all } F\in\mathcal{E}_h\}.
+\]
+
+The trace variable \(\widehat{u}_h\) is scalar-valued and lives on the edges of the mesh. Therefore, it is not vector-valued and does not use the squared notation.
+
+The HDG unknowns are therefore
+
+\[
+u_h\in V_h,
+\qquad
+\bm{q}_h\in \bm{W}_h,
+\qquad
+\widehat{u}_h\in M_h.
+\]
+
+\subsection{Degrees of Freedom}
+
+On one triangle \(K\), a \(\mathbb{P}_1(K)\) polynomial has three basis functions. Therefore, the local scalar approximation has three coefficients:
+
+\[
+u_K\in \mathbb{R}^3.
+\]
+
+The flux has two components, and each component is represented using three basis functions. Therefore,
+
+\[
+q_K\in \mathbb{R}^6.
+\]
+
+The full local unknown vector is
+
+\[
+x_K=
+\begin{bmatrix}
+u_K\\
+q_K
+\end{bmatrix}
+\in \mathbb{R}^9.
+\]
+
+Each triangle has three edges, and \(\widehat{u}_h\) is represented by a linear polynomial on each edge. A linear polynomial on an edge has two degrees of freedom. Hence,
+
+\[
+\widehat{u}_{\partial K}\in \mathbb{R}^6.
+\]
+
+So, for one triangular element,
+
+\[
+u_K\in\mathbb{R}^3,
+\qquad
+q_K\in\mathbb{R}^6,
+\qquad
+x_K\in\mathbb{R}^9,
+\qquad
+\widehat{u}_{\partial K}\in\mathbb{R}^6.
+\]
+
+\subsection{Numerical Flux}
+
+A key HDG ingredient is the numerical normal flux. For this implementation, I used
+
+\[
+\widehat{\bm{q}}_h\cdot \bm{n}
+=
+\bm{q}_h\cdot \bm{n}
++
+\tau(u_h-\widehat{u}_h),
+\]
+
+where \(\tau>0\) is a stabilization parameter. In the numerical experiments, I used
+
+\[
+\tau=1.
+\]
+
+The term \(\tau(u_h-\widehat{u}_h)\) weakly ties the local element solution to the trace value on the edge. If the local solution and trace variable disagree along an edge, this stabilization term appears in the numerical flux.
+
+\section{Local and Global Linear Algebra Structure}
+
+After choosing bases for \(V_h\), \(\bm W_h\), and \(M_h\), the local weak form becomes a finite-dimensional linear system on each element \(K\). The local system has the form
+
+\[
+A_K x_K = F_K + B_K\widehat{u}_{\partial K}.
+\]
+
+Here,
+
+\[
+x_K=
+\begin{bmatrix}
+u_K\\
+q_K
+\end{bmatrix}
+\]
+
+contains the local coefficients for \(u_h\), \(q_{x,h}\), and \(q_{y,h}\). The matrix \(A_K\) represents the local coupling between the scalar and flux variables, \(F_K\) contains the source contribution, and \(B_K\widehat{u}_{\partial K}\) contains the coupling to the trace variable on the boundary of \(K\).
+
+For this \(\mathbb{P}_1\) triangular implementation,
+
+\[
+A_K\in\mathbb{R}^{9\times 9},
+\qquad
+B_K\in\mathbb{R}^{9\times 6},
+\qquad
+F_K\in\mathbb{R}^9.
+\]
+
+Since \(A_K\) is local to one element, the element unknowns can be expressed in terms of the trace unknowns:
+
+\[
+x_K
+=
+A_K^{-1}F_K
++
+A_K^{-1}B_K\widehat{u}_{\partial K}.
+\]
+
+This is the local elimination step. It says that once the trace values are known on the boundary of an element, the scalar solution and flux inside that element are determined locally.
+
+The remaining global condition is flux balance across interior edges:
+
+\[
+\left[\!\left[
+\widehat{\bm{q}}_h\cdot \bm{n}
+\right]\!\right]=0.
+\]
+
+This condition means that the numerical flux leaving one element across an interior edge must balance the numerical flux entering the neighboring element. Substituting the local expression for \(x_K\) into the flux-balance condition gives the global trace system
+
+\[
+K\widehat{u}=\widehat{f}.
+\]
+
+In the implementation, this was assembled element-by-element using local contributions of the form
+
+\[
+K_K
+=
+B_K^T A_K^{-1}B_K-D_K,
+\]
+
+and
+
+\[
+\widehat{f}_K
+=
+-B_K^T A_K^{-1}F_K.
+\]
+
+The matrix \(D_K\) comes from the trace stabilization term involving \(\tau\widehat{u}_h\) on the element boundary.
+
+\section{Implementation Details}
+
+The implementation was written directly in Python using NumPy. I chose a custom implementation instead of FEniCS because the goal was to make the HDG structure explicit. 
+The algorithm followed these steps:
+
+\begin{enumerate}[leftmargin=0.3in]
+    \item Generate a triangular mesh of \(\Omega=(0,1)^2\).
+    \item Build the global edge list \(\mathcal{E}_h\).
+    \item Classify edges as boundary or interior edges.
+    \item Assign two trace degrees of freedom to each edge.
+    \item For each triangle \(K\):
+    \begin{enumerate}
+        \item compute element geometry, basis gradients, and quadrature data,
+        \item assemble \(A_K\), \(B_K\), and \(F_K\),
+        \item compute \(A_K^{-1}B_K\) and \(A_K^{-1}F_K\) for local elimination.
+    \end{enumerate}
+    \item Assemble the global trace system \(K\widehat{u}=\widehat{f}\).
+    \item Impose homogeneous Dirichlet data by setting boundary trace degrees of freedom to zero.
+    \item Solve the reduced global trace system for the interior trace degrees of freedom.
+    \item Recover \(u_h\) and \(\bm{q}_h\) locally on each triangle.
+    \item Compute \(L^2\) errors and convergence rates.
+\end{enumerate}
+
+Each edge was stored as a sorted pair of vertex indices. If an edge belonged to only one triangle, it was classified as a boundary edge. If it belonged to two triangles, it was classified as an interior edge.
+
+For the local element integrals, I used a three-point quadrature rule on the reference triangle. For edge integrals, I used a two-point Gauss quadrature rule on the interval \([0,1]\). The local element systems and global trace systems were solved using NumPy's dense direct solver, \texttt{numpy.linalg.solve}. For the finest mesh in the convergence study, \(N=32\), the reduced global trace system had 6016 free trace degrees of freedom.
+
+Although the global trace matrix is sparse in structure, dense matrices were used to keep the implementation simple. A natural extension would be to assemble the global trace system using sparse matrices and solve it using a sparse direct or iterative method.
+
+\section{Numerical Results}
+
+The manufactured exact solution was
+
+\[
+u(x,y)=\sin(\pi x)\sin(\pi y).
+\]
+
+The corresponding exact flux is
+
+\[
+\bm{q}=-\nabla u.
+\]
+
+Thus,
+
+\[
+q_x=-\pi\cos(\pi x)\sin(\pi y),
+\]
+
+and
+
+\[
+q_y=-\pi\sin(\pi x)\cos(\pi y).
+\]
+
+The errors were computed using quadrature over each triangle:
+
+\[
+\|u-u_h\|_{L^2(\Omega)}
+\]
+
+and
+
+\[
+\|\bm{q}-\bm{q}_h\|_{L^2(\Omega)}.
+\]
+
+\subsection{Recovered Solution}
+
+Figure \ref{fig:solution} shows the recovered HDG solution on the finest mesh, \(N=32\). The solution has the expected shape: it is close to zero near the boundary and largest near the center of the square. This agrees with the exact solution, whose maximum occurs at
+
+\[
+u(1/2,1/2)=1.
+\]
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.5\textwidth]{/Users/tannerwagner/MATH_557/Project/code/output/solution_N32.png}
+    \caption{Recovered HDG solution for \(N=32\).}
+    \label{fig:solution}
+\end{figure}
+
+\subsection{Convergence Study}
+
+The method was tested on a sequence of uniformly refined meshes:
+
+\[
+N=4,8,16,32,
+\]
+
+with
+
+\[
+h=\frac{1}{N}.
+\]
+
+The observed convergence rate was computed by
+
+\[
+\text{rate}
+=
+\frac{\log(e_h/e_{h/2})}{\log 2}.
+\]
+
+The numerical results are shown in Table \ref{tab:convergence}.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{c c c c c c}
+\toprule
+\(N\) & \(h\) & Trace DOFs & \(\|u-u_h\|_{L^2}\) & rate & \(\|\bm{q}-\bm{q}_h\|_{L^2}\) \\
+\midrule
+4  & 0.2500  & 80   & \(4.306995\times 10^{-2}\) & --     & \(5.421686\times 10^{-2}\) \\
+8  & 0.1250  & 352  & \(1.133851\times 10^{-2}\) & 1.9255 & \(1.292891\times 10^{-2}\) \\
+16 & 0.0625  & 1472 & \(2.898988\times 10^{-3}\) & 1.9676 & \(3.153992\times 10^{-3}\) \\
+32 & 0.03125 & 6016 & \(7.322117\times 10^{-4}\) & 1.9852 & \(7.790587\times 10^{-4}\) \\
+\bottomrule
+\end{tabular}
+\caption{Convergence results for the simplified HDG method.}
+\label{tab:convergence}
+\end{table}
+
+The observed rates for the scalar solution are approximately
+
+\[
+1.9255,\qquad 1.9676,\qquad 1.9852.
+\]
+
+\newpage
+These approach second order. The flux error also decreases at approximately second order. Figure \ref{fig:convergence} shows the error curves on a log-log plot.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.65\textwidth]{/Users/tannerwagner/MATH_557/Project/code/output/convergence.png}
+    \caption{Log-log convergence plot for \(u_h\) and \(\bm q_h\).}
+    \label{fig:convergence}
+\end{figure}
+
+The numerical results indicate that
+
+\[
+\|u-u_h\|_{L^2(\Omega)}\approx O(h^2),
+\]
+
+and
+
+\[
+\|\bm{q}-\bm{q}_h\|_{L^2(\Omega)}\approx O(h^2).
+\]
+
+Thus, the simplified implementation reproduces the expected second-order behavior for a smooth manufactured solution.
+
+\section{Conclusion}
+
+In this project, I implemented a simplified two-dimensional HDG method for Poisson's equation on the unit square. The implementation used piecewise linear spaces for the scalar solution, flux, and trace variable. The local element variables were eliminated to form a global trace system, and then the scalar solution and flux were recovered locally on each triangle.
+
+Using a manufactured solution, I computed \(L^2\) errors for both \(u_h\) and \(\bm q_h\). The numerical results showed approximately second-order convergence for both variables under uniform mesh refinement. This confirms that the simplified implementation correctly captured the main HDG local/global structure.
+
+
+\begin{thebibliography}{9}
+
+\bibitem{sevilla_huerta}
+R. Sevilla and A. Huerta,
+\emph{Tutorial on hybridizable discontinuous Galerkin (HDG) for second-order elliptic problems}.
+
+\bibitem{nguyen_peraire_cockburn}
+N. C. Nguyen, J. Peraire, and B. Cockburn,
+\emph{Hybridizable Discontinuous Galerkin Methods}.
+
+\end{thebibliography}
+
+\end{document}

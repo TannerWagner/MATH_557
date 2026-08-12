@@ -1,0 +1,400 @@
+\documentclass[aspectratio=169]{beamer}
+\usetheme{Madrid}
+\usecolortheme{default}
+
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath, amssymb, bm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+
+\title[2D HDG for Poisson]{A Simplified 2D Hybridizable Discontinuous Galerkin Method for Poisson's Equation}
+\author{Tanner Wagner}
+\institute{MATH 557 -- Finite Element Method}
+\date{Spring 2026}
+
+\begin{document}
+
+\begin{frame}
+    \titlepage
+\end{frame}
+
+\begin{frame}{Project Goal}
+    \textbf{Goal:} Implement a simplified 2D HDG method based on the tutorial paper by Sevilla and Huerta, then verify convergence numerically.
+
+    \vspace{0.3cm}
+
+    \begin{block}{Main idea}
+        HDG solves a globally coupled problem on the mesh skeleton, then recovers the element-interior solution locally.
+    \end{block}
+
+    \vspace{0.25cm}
+
+    \[
+        \boxed{
+        \text{local element solves}
+        \quad + \quad
+        \text{global trace solve}
+        \quad + \quad
+        \text{local recovery}
+        }
+    \]
+\end{frame}
+
+\begin{frame}{Why HDG?}
+    In a standard discontinuous Galerkin method, the approximate solution is allowed to be discontinuous from element to element.
+
+    \vspace{0.25cm}
+
+    HDG keeps this discontinuous element-wise structure, but introduces a new unknown on the element boundaries:
+
+    \[
+        \widehat{u}_h.
+    \]
+
+    \vspace{0.25cm}
+
+    \begin{block}{Hybridization}
+        The local element unknowns can be eliminated, leaving a global system only for the trace unknowns on the mesh skeleton.
+    \end{block}
+\end{frame}
+
+\begin{frame}{Model Problem}
+    I solved the Poisson problem on the unit square:
+
+    \[
+        -\Delta u = f \quad \text{in } \Omega=(0,1)^2,
+    \]
+
+    \[
+        u = 0 \quad \text{on } \partial \Omega.
+    \]
+
+    \vspace{0.25cm}
+
+    I used the manufactured exact solution
+
+    \[
+        u(x,y)=\sin(\pi x)\sin(\pi y).
+    \]
+
+    Therefore,
+
+    \[
+        f(x,y)=2\pi^2\sin(\pi x)\sin(\pi y).
+    \]
+\end{frame}
+
+\begin{frame}{Mesh Construction}
+    The computational domain is the unit square
+
+    \[
+        \Omega=(0,1)^2.
+    \]
+
+    \vspace{0.15cm}
+
+    The mesh was formed by first dividing the unit square into an \(N\times N\) grid of smaller squares. Each square was then split into two triangles.
+
+    \vspace{0.2cm}
+
+    \[
+        \boxed{
+        \text{one square cell} \quad \longrightarrow \quad \text{two triangular elements}
+        }
+    \]
+\end{frame}
+
+\begin{frame}{First-Order Mixed Form}
+    HDG is naturally written using a flux variable:
+
+    \[
+        \bm{q} = -\nabla u.
+    \]
+
+    The second-order equation becomes the first-order system
+
+    \[
+        \bm{q}+\nabla u=0,
+    \]
+
+    \[
+        \nabla \cdot \bm{q}=f.
+    \]
+
+    \vspace{0.25cm}
+
+    The numerical method approximates both the scalar solution and the flux:
+
+    \[
+        u_h \approx u,
+        \qquad
+        \bm{q}_h \approx \bm{q}.
+    \]
+\end{frame}
+
+\begin{frame}{HDG Unknowns and Spaces}
+    Let \(\mathcal{T}_h\) be the triangular mesh and let \(\mathcal{E}_h\) be the set of mesh edges.
+
+    \vspace{0.15cm}
+
+    For this implementation, I used piecewise linear polynomial spaces:
+
+    \[
+        V_h
+        =
+        \{v\in L^2(\Omega): v|_K\in \mathbb{P}_1(K) \text{ for all } K\in \mathcal{T}_h\},
+    \]
+
+    \[
+        \bm{W}_h
+        =
+        \{\bm{w}\in [L^2(\Omega)]^2: \bm{w}|_K\in [\mathbb{P}_1(K)]^2 \text{ for all } K\in \mathcal{T}_h\},
+    \]
+
+    \[
+        M_h
+        =
+        \{\mu\in L^2(\mathcal{E}_h): \mu|_F\in \mathbb{P}_1(F) \text{ for all } F\in \mathcal{E}_h\}.
+    \]
+
+    \vspace{0.1cm}
+
+    The unknowns are
+
+    \[
+        u_h\in V_h,
+        \qquad
+        \bm{q}_h\in \bm{W}_h,
+        \qquad
+        \widehat{u}_h\in M_h.
+    \]
+\end{frame}
+
+\begin{frame}{The Mesh Skeleton and Trace Variable}
+    In 2D, the mesh skeleton is the collection of all triangle edges.
+
+    \begin{center}
+        \includegraphics[width=0.45\textwidth]{/Users/tannerwagner/MATH_557/Project/code/output/mesh_N32.png}
+    \end{center}
+\end{frame}
+
+\begin{frame}{Numerical Flux}
+    A key HDG ingredient is the numerical normal flux:
+
+    \[
+        \widehat{\bm{q}}_h \cdot \bm{n}
+        =
+        \bm{q}_h \cdot \bm{n}
+        +
+        \tau (u_h-\widehat{u}_h).
+    \]
+
+    \vspace{0.3cm}
+
+    Here \(\tau>0\) is a stabilization parameter. In the implementation, I used
+
+    \[
+        \tau=1.
+    \]
+
+    \vspace{0.3cm}
+
+    \begin{block}{Interpretation}
+        The term \(\tau(u_h-\widehat{u}_h)\) weakly ties the local element solution to the trace value on the edge.
+    \end{block}
+\end{frame}
+
+\begin{frame}{From Local Equations to a Linear System}
+    On each element \(K\), HDG solves for the local variables \(u_h\) and \(\bm{q}_h\) in terms of the trace variable \(\widehat{u}_h\) on \(\partial K\). After choosing bases for \(V_h\), \(\bm{W}_h\), and \(M_h\), the local weak form becomes a finite-dimensional linear system:
+
+    \[
+        A_K x_K = F_K + B_K\widehat{u}_{\partial K}.
+    \]
+
+    Here
+
+    \[
+        x_K=
+        \begin{bmatrix}
+            u_K \\
+            q_K
+        \end{bmatrix}
+    \]
+
+    contains the local coefficients for \(u_h\), \(q_{x,h}\), and \(q_{y,h}\).
+
+    \vspace{0.1cm}
+
+    For the \(\mathbb{P}_1\) triangular implementation:
+
+    \[
+        u_K\in\mathbb{R}^3,
+        \qquad
+        q_K\in\mathbb{R}^6,
+        \qquad
+        x_K\in\mathbb{R}^9.
+    \]
+    \noindent The trace vector on the three edges has two DOFs per edge:
+
+    \[
+        \widehat{u}_{\partial K}\in\mathbb{R}^{6}.
+    \]
+\end{frame}
+
+\begin{frame}{Local Elimination and Global Trace System}
+    Since \(A_K\) is local to one element, we can solve it element-by-element:
+
+    \[
+        x_K=A_K^{-1}F_K + A_K^{-1}B_K\widehat{u}_{\partial K}.
+    \]
+
+    \vspace{0.15cm}
+
+    The remaining condition is that the numerical normal flux should balance across each interior edge:
+
+    \[
+        \left[\!\left[ \widehat{\bm{q}}_h\cdot \bm{n} \right]\!\right]=0.
+    \]
+
+    Substituting the local formula for \(x_K\) into this flux-balance condition gives the global system for the trace unknowns:
+
+    \[
+        K\widehat{u}=\widehat{f}.
+    \]
+
+    \vspace{0.1cm}
+
+    In the code, this was assembled element-by-element using local contributions of the form
+
+    \[
+        K_K = B_K^T A_K^{-1}B_K - D_K,
+        \qquad
+        \widehat{f}_K = -B_K^T A_K^{-1}F_K.
+    \]
+\end{frame}
+
+\begin{frame}{Implementation Workflow}
+    \begin{columns}[T]
+        \begin{column}{0.48\textwidth}
+            \textbf{Mathematical structure}
+            \[
+                A_Kx_K=F_K+B_K\widehat{u}_{\partial K}
+            \]
+            \[
+                K\widehat{u}=\widehat{f}
+            \]
+            \[
+                x_K=A_K^{-1}(F_K+B_K\widehat{u}_{\partial K})
+            \]
+        \end{column}
+        \begin{column}{0.48\textwidth}
+            \textbf{Implementation outline}
+            \begin{enumerate}
+                \item Generate triangular mesh.
+                \item Build global edge list and trace DOFs.
+                \item Assemble local matrices \(A_K\), \(B_K\), \(F_K\).
+                \item Eliminate local variables element-by-element.
+                \item Assemble and solve global trace system.
+                \item Recover \(u_h\) and \(\bm{q}_h\) locally.
+                \item Compute \(L^2\) errors and convergence rates.
+            \end{enumerate}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+\begin{frame}{Custom Implementation Pseudocode}
+    \begin{enumerate}
+        \item Generate a triangular mesh of \(\Omega=(0,1)^2\).
+        \item Build the global edge list \(\mathcal{E}_h\) and assign two trace DOFs to each edge.
+        \item For each triangle \(K\):
+        \begin{enumerate}
+            \item Compute element geometry, basis gradients, and quadrature data.
+            \item Assemble \(A_K\), \(B_K\), and \(F_K\) from the local HDG equations.
+            \item Compute \(A_K^{-1}B_K\) and \(A_K^{-1}F_K\) for local elimination.
+        \end{enumerate}
+        \item Assemble the global skeleton system \(K\widehat{u}=\widehat{f}\).
+        \item Impose \(\widehat{u}_h=0\) on boundary edges and solve for interior trace DOFs.
+        \item Recover \(u_h\) and \(\bm{q}_h\) locally on each triangle.
+        \item Compute \(L^2\) errors and convergence rates.
+    \end{enumerate}
+\end{frame}
+
+\begin{frame}{Recovered Numerical Solution}
+    The recovered solution has the expected shape: zero on the boundary and largest near the center of the domain.
+
+    \vspace{0.2cm}
+
+    \begin{center}
+        \includegraphics[width=0.45\textwidth]{/Users/tannerwagner/MATH_557/Project/code/output/solution_N32.png}
+    \end{center}
+\end{frame}
+
+\begin{frame}{Convergence Study}
+    Meshes used:
+
+    \[
+        N=4,8,16,32,
+        \qquad
+        h=\frac{1}{N}.
+    \]
+
+    \vspace{0.15cm}
+
+    \begin{center}
+    \begin{tabular}{c c c c c}
+        \toprule
+        \(N\) & \(h\) & \(\|u-u_h\|_{L^2}\) & rate & \(\|\bm{q}-\bm{q}_h\|_{L^2}\) \\
+        \midrule
+        4  & 0.2500  & \(4.306995\times 10^{-2}\) & --     & \(5.421686\times 10^{-2}\) \\
+        8  & 0.1250  & \(1.133851\times 10^{-2}\) & 1.9255 & \(1.292891\times 10^{-2}\) \\
+        16 & 0.0625  & \(2.898988\times 10^{-3}\) & 1.9676 & \(3.153992\times 10^{-3}\) \\
+        32 & 0.03125 & \(7.322117\times 10^{-4}\) & 1.9852 & \(7.790587\times 10^{-4}\) \\
+        \bottomrule
+    \end{tabular}
+    \end{center}
+
+    \vspace{0.1cm}
+
+    The observed convergence rate for both variables is close to second order.
+\end{frame}
+
+\begin{frame}{Convergence Plot}
+    \begin{center}
+        \includegraphics[width=0.45\textwidth]{/Users/tannerwagner/MATH_557/Project/code/output/convergence.png}
+    \end{center}
+
+    \vspace{-0.1cm}
+
+    \[
+        \boxed{
+        \|u-u_h\|_{L^2}\approx O(h^2),
+        \qquad
+        \|\bm{q}-\bm{q}_h\|_{L^2}\approx O(h^2).
+        }
+    \]
+\end{frame}
+
+\begin{frame}{Discussion}
+    \begin{itemize}
+        \item The implementation explicitly constructs the mesh skeleton and trace degrees of freedom.
+        \item The global solve is for \(\widehat{u}_h\), not for all element-interior unknowns.
+        \item Once \(\widehat{u}_h\) is known, \(u_h\) and \(\bm{q}_h\) are recovered locally on each triangle.
+        \item The numerical results show second-order convergence for the manufactured smooth solution.
+    \end{itemize}
+\end{frame}
+
+\begin{frame}{References}
+    \small
+    \begin{thebibliography}{9}
+        \bibitem{sevilla_huerta}
+        R. Sevilla and A. Huerta,
+        \emph{Tutorial on hybridizable discontinuous Galerkin (HDG) for second-order elliptic problems}.
+
+        \bibitem{nguyen_peraire_cockburn}
+        N. C. Nguyen, J. Peraire, and B. Cockburn,
+        \emph{Hybridizable Discontinuous Galerkin Methods}.
+    \end{thebibliography}
+\end{frame}
+
+\end{document}
